@@ -8,7 +8,7 @@ import { createRenderer } from '/top-down/src/render/scene.js';
 import { toon, gradientMap, inkMat } from '/top-down/src/render/materials.js';
 import { loadFigures } from '/top-down/src/people/figures.js';
 import { dressFigure, CAST, buildHat, play } from '/top-down/src/people/cast.js';
-import { tailorGent, tailorLady, bindPositions } from '/top-down/src/people/tailor.js';
+import { tailorGent, tailorLady, bindPositions, inkGeometry } from '/top-down/src/people/tailor.js';
 
 const q = new URLSearchParams(location.search);
 const W = +(q.get('w') || 1600), H = +(q.get('h') || 760);
@@ -36,7 +36,7 @@ function gent(opts, x, anim, t) {
   const geo = (opts.lady ? tailorLady : tailorGent)(bind, opts);
   const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap });
   const m = new THREE.SkinnedMesh(geo, mat); m.frustumCulled = false; host.add(m); m.bind(ref.skeleton, ref.bindMatrix);
-  const ink = new THREE.SkinnedMesh(geo, inkMat(opts.ink ?? 0.012)); ink.frustumCulled = false; host.add(ink); ink.bind(ref.skeleton, ref.bindMatrix);
+  const ink = new THREE.SkinnedMesh(inkGeometry(geo), inkMat(opts.ink ?? 0.012)); ink.frustumCulled = false; host.add(ink); ink.bind(ref.skeleton, ref.bindMatrix);
   const g = new THREE.Group(); g.add(root); g.position.set(x, 0, 0); g.rotation.y = 0.35; scene.add(g);
   const mixer = new THREE.AnimationMixer(root); mixer.clipAction(clip(anim)).play(); mixer.update(t || 0.5);
   g.updateMatrixWorld(true);
@@ -47,7 +47,7 @@ function gent(opts, x, anim, t) {
     for (let i = 0; i < pos.count; i++) if (si.getX(i) === bind.Head.i) { v.fromBufferAttribute(pos, i); m.applyBoneTransform(i, v); v.applyMatrix4(m.matrixWorld); if (!best || v.y > best.y) best = v.clone(); }
     const hat = buildHat(opts.hat, opts.hatCol); scene.add(hat);
     const hp = head.getWorldPosition(new THREE.Vector3());
-    hat.position.set(hp.x, best.y - (opts.hatDrop ?? 0.035), hp.z); hat.rotation.y = 0.35; hat.scale.setScalar(opts.hatScale || 0.92);
+    hat.position.set(hp.x, best.y - (opts.hatDrop ?? 0.05), hp.z); hat.rotation.y = 0.35; hat.scale.setScalar(opts.hatScale || 0.92);
     head.attach(hat);
   }
   return g;

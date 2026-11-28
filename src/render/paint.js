@@ -39,7 +39,7 @@ const SHADERS = {
       c = mix(c, sharp, 0.35);
       // pigment pools and dries darker along the edge of every wash
       float e = edge(tDiffuse, uv, px * 2.0);
-      c *= 1.0 - clamp(e * 1.3, 0.0, 0.45);
+      c *= 1.0 - 0.45 * smoothstep(0.12, 0.45, e);   // soft shading bands stay clean; real edges pool
       // the paper: lifts the washes, and the pigment settles in its pits (granulation)
       vec2 g = vUv * uRes;
       float paper = fbm(g * 0.08), pits = fbm(g * 0.6);

@@ -17,6 +17,14 @@ const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const C = (h) => new THREE.Color(h);
 
 // bind-pose joint positions, read from the skeleton's inverse bind matrices
+// the ink hull for a tailored figure: same vertices, but only the triangles that should carry a line
+export function inkGeometry(g) {
+  const k = new THREE.BufferGeometry();
+  for (const n of ['position', 'normal', 'skinIndex', 'skinWeight']) k.setAttribute(n, g.attributes[n]);
+  k.setIndex(g.index); k.setDrawRange(0, g.userData.inkCount ?? Infinity);
+  return k;
+}
+
 export function bindPositions(skeleton) {
   const out = {};
   skeleton.bones.forEach((b, i) => {
@@ -27,7 +35,9 @@ export function bindPositions(skeleton) {
 }
 
 class Builder {
-  constructor() { this.pos = []; this.col = []; this.si = []; this.sw = []; this.idx = []; }
+  constructor() { this.pos = []; this.col = []; this.si = []; this.sw = []; this.idx = []; this.idxPlain = []; this.plain = false; }
+  // features too small to carry an ink line (eyes, brows, nose, mouth) are drawn with plain = true
+  push(...v) { (this.plain ? this.idxPlain : this.idx).push(...v); }
   vert(p, c, w) {
     this.pos.push(p.x, p.y, p.z); this.col.push(c.r, c.g, c.b);
     const ws = w.filter(([, x]) => x > 0.001).sort((a, b) => b[1] - a[1]).slice(0, 4); while (ws.length < 4) ws.push([0, 0]);
@@ -56,14 +66,14 @@ class Builder {
       const flip = this.P(c0).sub(this.P(a0)).cross(this.P(b0).sub(this.P(a0))).dot(this.P(a0).sub(rings[k].c)) < 0;
       for (let s = 0; s < seg; s++) {
         const a = start + k * seg + s, b = start + k * seg + (s + 1) % seg, c = a + seg, d = b + seg;
-        if (flip) this.idx.push(a, b, c, b, d, c); else this.idx.push(a, c, b, b, c, d);
+        if (flip) this.push(a, b, c, b, d, c); else this.push(a, c, b, b, c, d);
       }
     }
     const cap = (k, end) => {
       const r = rings[k], w = typeof r.w === 'function' ? r.w(r.c, 0) : r.w, centre = this.vert(r.c, r.col(0, k, r.c), w);
       const out = (end ? r.c.clone().sub(rings[k - 1].c) : r.c.clone().sub(rings[1].c)).normalize();
       const a0 = start + k * seg, flip = this.P(a0).sub(r.c).cross(this.P(a0 + 1).sub(r.c)).dot(out) < 0;
-      for (let s = 0; s < seg; s++) { const a = start + k * seg + s, b = start + k * seg + (s + 1) % seg; if (flip) this.idx.push(centre, b, a); else this.idx.push(centre, a, b); }
+      for (let s = 0; s < seg; s++) { const a = start + k * seg + s, b = start + k * seg + (s + 1) % seg; if (flip) this.push(centre, b, a); else this.push(centre, a, b); }
     };
     if (capStart) cap(0, false);
     if (capEnd) cap(rings.length - 1, true);
@@ -84,8 +94,9 @@ class Builder {
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
     g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
-    g.setIndex(this.idx);
+    g.setIndex(this.idx.concat(this.idxPlain));
     g.computeVertexNormals();
+    g.userData.inkCount = this.idx.length;   // the ink hull draws only these
     return g;
   }
 }
@@ -107,20 +118,40 @@ function head(b, F, o) {
   const W = [[B('Head'), 1]];
   // neck
   b.loft([[neckY - 0.01, lady ? 0.04 : 0.049], [headY + 0.03, lady ? 0.037 : 0.046]].map(([y, r]) => ({ c: new THREE.Vector3(0, y, nz), u: X, v: Z, ru: r, rv: r, w: y < headY ? [[B('Neck'), 1]] : [[B('Neck'), 0.5], [B('Head'), 0.5]], col: () => skin })));
-  // the head: crown wider than the jaw, chin a little forward
-  b.blob(hc, Y, X, Z, headH, hw, hd, W, (a, k, p) => (!lady && p.y > hc.y + headH * 0.1 && (p.z < hz + 0.06 || p.y > hc.y + headH * 0.3) ? hair : skin), 14,
+  // the head: crown wider than the jaw, chin a little forward; fine enough that the toon bands run smooth
+  const jaw = (p) => { if (p.y < hc.y - headH * 0.15) p.z += (hc.y - headH * 0.15 - p.y) * 0.25; };
+  b.blob(hc, Y, X, Z, headH, hw, hd, W, skin, 24,
     (t) => Math.pow(Math.sin(t * Math.PI), 0.75) * lerp(0.8, 1.03, clamp(t * 1.7)),
-    { warp: (p) => { if (p.y < hc.y - headH * 0.15) p.z += (hc.y - headH * 0.15 - p.y) * 0.25; } });
-  // features, kept spare in the fashion-plate way: brow lines, almond eyes, a nose, a mouth
-  const fz = hz + hd + 0.004, eyeY = hc.y + headH * 0.04;
-  for (const s of [1, -1]) {
-    b.blob(new THREE.Vector3(s * 0.036, eyeY, fz - 0.012), X, Y, Z, 0.024, 0.0065, 0.006, W, ink, 4);
-    b.blob(new THREE.Vector3(s * 0.037, eyeY + 0.026, fz - 0.01), new THREE.Vector3(1, s * -0.18, 0).normalize(), Y, Z, 0.036, 0.0035, 0.006, W, lady ? ink : hair, 4);
-    if (!lady) b.blob(new THREE.Vector3(s * (hw + 0.002), hc.y + 0.005, hz - 0.005), Y, Z, X, 0.055, 0.017, 0.009, W, skin, 4);
+    { warp: jaw, seg: 30 });
+  if (!lady) {
+    // hair as its own shell, so the hairline is a clean edge: high at the brow, over the ears, down to the nape
+    const line = (p) => { const f = clamp((p.z - hz) / hd, -1, 1); return f > 0 ? lerp(hc.y + headH * 0.02, hc.y + headH * 0.2, f) : lerp(hc.y + headH * 0.02, hc.y - headH * 0.28, -f); };
+    b.blob(new THREE.Vector3(0, hc.y + 0.006, hc.z - 0.003), Y, X, Z, headH * 1.03, hw * 1.07, hd * 1.06, W, hair, 20,
+      (t) => Math.pow(Math.sin(t * Math.PI), 0.72) * lerp(0.8, 1.03, clamp(t * 1.7)),
+      { seg: 30, warp: (p) => { jaw(p); const l = line(p); if (p.y < l) { const k = clamp((l - p.y) / 0.02); p.x *= 1 - 0.12 * k; p.z = lerp(p.z, hc.z + (p.z - hc.z) * 0.86, k); } } });
   }
-  b.blob(new THREE.Vector3(0, eyeY - 0.03, fz + 0.004), new THREE.Vector3(0, -0.85, 0.5).normalize(), X, Z, 0.048, 0.011, 0.013, W, skin, 5, (t) => Math.sin(t * Math.PI * 0.5 + 0.2));
-  b.blob(new THREE.Vector3(0, eyeY - 0.072, fz - 0.016), X, Y, Z, lady ? 0.028 : 0.034, lady ? 0.006 : 0.0035, 0.006, W, lady ? C(o.lips || '#9a2a32') : ink, 4);
-  if (o.moustache) b.blob(new THREE.Vector3(0, eyeY - 0.056, fz - 0.009), X, Y, Z, 0.05, 0.008, 0.008, W, o.moustache === 'white' ? C('#e8e2d4') : hair, 5);
+  // features, kept spare in the fashion-plate way: brow lines, almond eyes, a nose, a mouth
+  b.plain = true;
+  const fz = hz + hd + 0.004, eyeY = hc.y + headH * 0.04;
+  // where the face surface is, so each feature sits on it rather than inside it
+  const surf = (x, y) => {
+    const t = (y - hc.y) / headH + 0.5, sh = Math.pow(Math.sin(clamp(t) * Math.PI), 0.75) * lerp(0.8, 1.03, clamp(t * 1.7));
+    const rx = hw * sh, j = y < hc.y - headH * 0.15 ? (hc.y - headH * 0.15 - y) * 0.25 : 0;
+    return hc.z + hd * sh * Math.sqrt(Math.max(0, 1 - (x / rx) ** 2)) * 0.985 + j;
+  };
+  const on = (x, y, d = 0) => new THREE.Vector3(x, y, surf(x, y) + d);
+  for (const s of [1, -1]) {
+    b.blob(on(s * 0.034, eyeY, -0.002), X, Y, Z, 0.026, 0.0075, 0.005, W, ink, 6);
+    b.blob(on(s * 0.034, eyeY + 0.009, -0.0015), X, Y, Z, 0.032, 0.0026, 0.005, W, ink, 6, (t) => Math.pow(Math.sin(t * Math.PI), 0.4));
+    if (lady) b.blob(on(s * 0.048, eyeY - 0.045, -0.003), X, Y, Z, 0.03, 0.012, 0.005, W, skin.clone().lerp(C('#d9837a'), 0.4), 6);
+    b.blob(on(s * 0.036, eyeY + 0.027, -0.0015), new THREE.Vector3(1, s * -0.18, 0).normalize(), Y, Z, 0.036, 0.0035, 0.005, W, lady ? ink : hair, 4);
+  }
+  b.blob(new THREE.Vector3(0, eyeY - 0.03, surf(0, eyeY - 0.03) + 0.006), new THREE.Vector3(0, -0.85, 0.5).normalize(), X, Z, 0.048, 0.011, 0.013, W, skin, 5, (t) => Math.sin(t * Math.PI * 0.5 + 0.2));
+  b.blob(on(0, eyeY - 0.074, -0.0015), X, Y, Z, lady ? 0.028 : 0.032, lady ? 0.0065 : 0.0035, 0.005, W, lady ? C(o.lips || '#9a2a32') : ink, 4);
+  if (o.moustache) b.blob(on(0, eyeY - 0.057, 0.0), X, Y, Z, 0.05, 0.008, 0.007, W, o.moustache === 'white' ? C('#e8e2d4') : hair, 5);
+  b.plain = false;
+  // ears carry a line
+  if (!lady) for (const s of [1, -1]) b.blob(new THREE.Vector3(s * (hw + 0.002), hc.y + 0.005, hz - 0.005), Y, Z, X, 0.055, 0.017, 0.009, W, skin, 4);
   if (lady) {
     // a bob: a shell over the crown and down to the jaw, cut away at the face, with a fringe
     b.blob(new THREE.Vector3(0, hc.y + 0.012, hc.z - 0.012), Y, X, Z, headH * 1.02, hw * 1.17, hd * 1.1, W, hair, 12,
@@ -309,7 +340,7 @@ export function tailorLady(bind, o = {}) {
     [hem, 0.235, 0.2, 2.1], [lerp(hem, kneeY, 0.5), 0.215, 0.18, 2.1], [kneeY + 0.05, 0.19, 0.155, 2.2],
     [lerp(kneeY, hipY, 0.5), 0.18, 0.14, 2.2], [hipY + 0.02, 0.178, 0.132, 2.3], [hipsY + 0.04, 0.165, 0.118, 2.3],
     [absY + 0.04, 0.135, 0.1, 2.2], [lerp(absY, torsoY, 0.6), 0.138, 0.1, 2.2], [torsoY + 0.06, 0.16, 0.118, 2.2],
-    [chestY - 0.02, 0.17, 0.125, 2.3], [chestY + 0.06, 0.18, 0.105, 2.8], [shY - 0.005, 0.2, 0.092, 3.5], [shY + 0.035, 0.17, 0.08, 3.5], [neckY + 0.012, 0.056, 0.054, 2],
+    [chestY - 0.02, 0.17, 0.125, 2.3], [chestY + 0.06, 0.172, 0.105, 2.6], [shY - 0.012, 0.178, 0.09, 2.8], [shY + 0.02, 0.135, 0.078, 2.4], [shY + 0.045, 0.09, 0.066, 2.2], [neckY + 0.012, 0.056, 0.054, 2],
   ];
   const skirtTop = hipsY + 0.02;
   const dW = (y) => y < skirtTop ? legFollow(F, 0.2, skirtTop, hem, y < kneeY ? 0.75 : 0.6)
@@ -330,7 +361,7 @@ export function tailorLady(bind, o = {}) {
     { c: new THREE.Vector3(0, hem + 0.2, tz + 0.02), u: X, v: Z, ru: 0.001, rv: 0.001, w: [[B('Hips'), 1]], col: () => dressDk }]);
   // a white collar lying on the shoulders
   b.loft([[neckY - 0.01, 0.1, 0.085], [neckY + 0.018, 0.064, 0.06]].map(([y, ru, rv]) => ({ c: new THREE.Vector3(0, y, P('Neck').z + 0.006), u: X, v: Z, ru, rv, w: [[B('Chest'), 0.6], [B('Neck'), 0.4]], col: () => trim })), { seg: 24 });
-  sleeves(b, F, o, { cloth: dress, clothDk: dressDk, cuff: o.gloves ? null : trim, r0: 0.07, r1: 0.04 });
+  sleeves(b, F, o, { cloth: dress, clothDk: dressDk, cuff: o.gloves ? null : trim, r0: 0.062, r1: 0.04 });
   hands(b, F, { ...o, glove: o.gloves });
   const h = head(b, F, { ...o, lady: true });
   const g = b.geometry(F.S);
